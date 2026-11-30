@@ -9,7 +9,7 @@ crDroid 16 / LineageOS 23.2 build.
 | Upstream branch tracked | `lineage-23.2` (upstream tip at import: `033d400` — *"wifi_hal: update to latest linaro source"*) |
 | Our branch | `lineage-23.2`, forked from that tip |
 | Remotes in the build tree | `lineage` = upstream, `hyperramzey` = this fork |
-| Build integration | `local_manifests/a30s.xml` → `path="hardware/samsung_slsi/scsc_wifibt/wifi_hal"`, installs as `vendor/lib64/libwifi-hal.so` under the Soong module name **`libwifi-hal-slsi`** |
+| Build integration | `local_manifests/a30s.xml` → `path="hardware/samsung_slsi/scsc_wifibt/wifi_hal"`. This directory is the Soong static library **`libwifi-hal-slsi`**; `frameworks/opt/net/wifi/libwifi_hal` whole-archives it into the **`libwifi-hal`** shared library for `board_wlan_device := slsi`, which installs as `vendor/lib64/libwifi-hal.so` |
 
 ## Local changes
 
@@ -31,10 +31,11 @@ a build directory is what makes it survive a `repo sync` and makes it reviewable
 ## Verifying the flood is gone
 
 ```bash
-# the built library carries no trace of the string, because ALOGV compiles out
+# the built library carries no trace of the string, because ALOGV compiles out.
+# The Derp build pipeline uses per-variant out dirs; the release artifact is:
 grep -ac 'Failed to register debug response' \
-  out/target/product/a30s/vendor/lib64/libwifi-hal.so      # -> 0  (0.8.1)
-# the 0.8.0 library on a device still has it               # -> 1
+  out_release/target/product/a30s/vendor/lib64/libwifi-hal.so   # -> 0  (0.8.1)
+# the 0.8.0 library on a device still has it                     # -> 1
 # on device, after a boot:
 adb shell su 0 sh -c 'logcat -d -b all | grep -c "Failed to register debug response"'   # -> 0
 ```
