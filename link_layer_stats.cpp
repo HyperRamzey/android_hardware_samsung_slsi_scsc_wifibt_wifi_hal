@@ -200,9 +200,19 @@ protected:
         }
         int id = reply.get_vendor_id();
         u8 *data = (u8 *)reply.get_vendor_data();
+        int data_len = reply.get_vendor_data_len();
+        if (!data || data_len < 1) {
+            ALOGE("Empty vendor data in link stats response (len=%d)", data_len);
+            return NL_SKIP;
+        }
+        u8 *data_end = data + data_len;
         int num_radios = 0, i = 0;
         num_radios = data[0];
         data += sizeof(data[0]);
+        if (num_radios < 1) {
+            ALOGE("Invalid num_radios=%d in link stats response", num_radios);
+            return NL_SKIP;
+        }
 
         // assuming max peers is 16
         wifi_iface_stat *iface_stat = (wifi_iface_stat *) malloc(sizeof(wifi_iface_stat) + sizeof(wifi_peer_info) * 16);
@@ -214,7 +224,8 @@ protected:
         }
 
         // max channel is 39 (14 2.4GHz and 25 5GHz)
-        wifi_radio_stat *radio_stat = (wifi_radio_stat *) malloc((num_radios * sizeof(wifi_radio_stat)) + sizeof(wifi_channel_stat) * 39);
+        const u32 kMaxChannels = 39;
+        wifi_radio_stat *radio_stat = (wifi_radio_stat *) malloc((num_radios * sizeof(wifi_radio_stat)) + sizeof(wifi_channel_stat) * kMaxChannels);
         wifi_radio_stat *radio_stat2;
         radio_stat2 = radio_stat;
         if (!radio_stat) {
@@ -234,53 +245,98 @@ protected:
         int iface_data_len1;
         iface_data_len1 = (u8 *)&(iface_stat->peer_info) - (u8*)iface_stat;
 
+        /* One peer as the driver sends it (struct slsi_lls_peer_info, 28 bytes): type @0,
+         * mac @4, capabilities @12, bssload @16 (sta_count, chan_util, 4 bytes pad),
+         * num_rate @24, and no per-rate entries after it. Reading only type, mac,
+         * capabilities and num_rate (20 bytes) fell 8 bytes behind per peer, so with a
+         * second peer (a TDLS link, which a big local file transfer sets up) num_rate
+         * came from that peer's MAC address: the framework then read tens of thousands
+         * of rate entries past this buffer, this HAL crashed and Wi-Fi went down. The
+         * radio stats after the peers were misread by the same 8 bytes per peer. */
+        const size_t drv_peer_len = 28;
+        auto parse_peers = [&](wifi_iface_stat *dst) {
+            size_t avail_peers = (data < data_end) ? (size_t)(data_end - data) / drv_peer_len : 0;
+            u32 num_peers = dst->num_peers;
+            if (num_peers > avail_peers)
+                num_peers = (u32)avail_peers;
+            u32 copy_peers = num_peers > 16 ? 16 : num_peers;
+            dst->num_peers = copy_peers;
+            for (u32 idx = 0; idx < copy_peers; idx++) {
+                u8 *p = data + idx * drv_peer_len;
+                wifi_peer_info *peer = &dst->peer_info[idx];
+                memset(peer, 0, sizeof(*peer));
+                memcpy(&peer->type, p, sizeof(peer->type));
+                memcpy(peer->peer_mac_address, p + 4, 6);
+                memcpy(&peer->capabilities, p + 12, sizeof(u32));
+                memcpy(&peer->bssload.sta_count, p + 16, sizeof(u16));
+                memcpy(&peer->bssload.chan_util, p + 18, sizeof(u16));
+                peer->num_rate = 0;
+            }
+            data += num_peers * drv_peer_len;
+        };
+
         //kernel is 64 bit. if userspace is 64 bit, typecastting buffer works else, make corrections
         if (sizeof(iface_stat->iface) == 8) {
+            if ((size_t)(data_end - data) < (size_t)iface_data_len1) {
+                ALOGE("Truncated iface_stat in link stats response (rem=%zu, need=%d)",
+                      (size_t)(data_end - data), iface_data_len1);
+                free(iface_stat);
+                free(radio_stat);
+                return NL_SKIP;
+            }
             memcpy(iface_stat2, data, iface_data_len1);
             data += iface_data_len1;
-
-            for (i = 0; i < iface_stat2->num_peers; i++) {
-                memcpy(&iface_stat2->peer_info[i].type, data, sizeof(wifi_peer_type));
-                data += sizeof(wifi_peer_type);
-                memcpy(iface_stat2->peer_info[i].peer_mac_address, data, (sizeof(u8) * 6));
-                data += (sizeof(u8) * 6) + 2; //for allignment skip 2 bytes
-                memcpy(&iface_stat2->peer_info[i].capabilities, data, sizeof(u32));
-                data += sizeof(u32);
-                memcpy(&iface_stat2->peer_info[i].num_rate, data, sizeof(u32));
-                data += sizeof(u32);
-            }
+            parse_peers(iface_stat2);
         } else {
             /* for 64 bit kernel ad 32 bit user space, there is 4 byte extra at the begining and another 4 byte pad after 80 bytes
              * so remove first 4 and 81-84 bytes from NL buffer.*/
+            const size_t wire_iface_len = sizeof(wifi_iface_stat) + 8;
+            if ((size_t)(data_end - data) < wire_iface_len) {
+                ALOGE("Truncated 32-bit iface_stat in link stats response (rem=%zu, need=%zu)",
+                      (size_t)(data_end - data), wire_iface_len);
+                free(iface_stat);
+                free(radio_stat);
+                return NL_SKIP;
+            }
             data += 4;
             memcpy(iface_stat, data, 80);
             data += 80 + 4; //for allignment skip 4 bytes
             memcpy(((u8 *)iface_stat) + 80, data, sizeof(wifi_iface_stat) - 80);
             data += sizeof(wifi_iface_stat) - 80;
-            for (i = 0; i < iface_stat->num_peers; i++) {
-                memcpy(&iface_stat->peer_info[i].type, data, sizeof(wifi_peer_type));
-                data += sizeof(wifi_peer_type);
-                memcpy(iface_stat->peer_info[i].peer_mac_address, data, (sizeof(u8) * 6));
-                data += (sizeof(u8) * 6) + 2; //for allignment skip 2 bytes
-                memcpy(&iface_stat->peer_info[i].capabilities, data, sizeof(u32));
-                data += sizeof(u32);
-                memcpy(&iface_stat->peer_info[i].num_rate, data, sizeof(u32));
-                data += sizeof(u32);
-            }
+            parse_peers(iface_stat);
         }
 
+        const size_t wire_radio_hdr = (size_t)radio_data_len1 + (size_t)radio_data_len2;
+        u32 total_channels = 0;
+        int parsed_radios = 0;
         for (i = 0; i < num_radios; i++) {
+            if (data > data_end || (size_t)(data_end - data) < wire_radio_hdr) {
+                ALOGW("Truncated radio_stat[%d] in link stats response", i);
+                break;
+            }
             memcpy(radio_stat2, data, radio_data_len1);
             data += radio_data_len1;
             memcpy(&radio_stat2->rx_time, data, radio_data_len2);
             data += radio_data_len2;
-            memcpy(radio_stat2->channels, data, sizeof(wifi_channel_stat)* radio_stat2->num_channels);
+            u32 wire_channels = radio_stat2->num_channels;
+            size_t avail_ch = (size_t)(data_end - data) / sizeof(wifi_channel_stat);
+            if (wire_channels > avail_ch)
+                wire_channels = (u32)avail_ch;
+            u32 room_ch = (total_channels < kMaxChannels) ? (kMaxChannels - total_channels) : 0;
+            u32 copy_ch = wire_channels > room_ch ? room_ch : wire_channels;
+            if (copy_ch > 0) {
+                memcpy(radio_stat2->channels, data, sizeof(wifi_channel_stat) * copy_ch);
+            }
+            radio_stat2->num_channels = copy_ch;
             radio_stat2->num_tx_levels = 0;
             radio_stat2->tx_time_per_levels = NULL;
-            data += sizeof(wifi_channel_stat)* radio_stat2->num_channels;
+            data += sizeof(wifi_channel_stat) * wire_channels;
+            total_channels += copy_ch;
             radio_stat2=(wifi_radio_stat *) ((u8 *)radio_stat2+ sizeof(wifi_radio_stat) +
-                        (sizeof(wifi_channel_stat) * radio_stat2->num_channels ));
+                        (sizeof(wifi_channel_stat) * copy_ch));
+            parsed_radios++;
         }
+        num_radios = parsed_radios;
         iface_stat->iface = iface;
         (*mHandler.on_link_stats_results)(id, iface_stat, num_radios, radio_stat);
         free(iface_stat);
