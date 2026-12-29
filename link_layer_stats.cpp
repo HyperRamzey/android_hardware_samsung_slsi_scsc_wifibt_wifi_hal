@@ -147,10 +147,14 @@ public:
 wifi_error wifi_set_link_stats(wifi_interface_handle iface, wifi_link_layer_params params)
 {
     LinkLayerStatsCommand *command = new LinkLayerStatsCommand(iface, params);
+    if (!command) {
+        return WIFI_ERROR_OUT_OF_MEMORY;
+    }
     wifi_error result = (wifi_error)command->start();
     if (result != WIFI_SUCCESS) {
         ALOGE("failed to Set link layer stats (result:%d)", result);
     }
+    delete command;
     return result;
 }
 
@@ -158,6 +162,9 @@ wifi_error wifi_clear_link_stats(wifi_interface_handle iface,
         u32 stats_clear_req_mask, u32 *stats_clear_rsp_mask, u8 stop_req, u8 *stop_rsp)
 {
     LinkLayerStatsCommand *command = new LinkLayerStatsCommand(iface, stats_clear_req_mask, stats_clear_rsp_mask, stop_req, stop_rsp);
+    if (!command) {
+        return WIFI_ERROR_OUT_OF_MEMORY;
+    }
     wifi_error result = (wifi_error)command->clear();
     if (result != WIFI_SUCCESS) {
         ALOGE("failed to Clear link layer stats (result:%d)", result);
@@ -167,6 +174,7 @@ wifi_error wifi_clear_link_stats(wifi_interface_handle iface,
         *stats_clear_rsp_mask = stats_clear_req_mask;
         *stop_rsp = stop_req;
     }
+    delete command;
     return result;
 }
 
@@ -306,6 +314,13 @@ protected:
             parse_peers(iface_stat);
         }
 
+        /* Kernel 4.4 struct slsi_lls_interface_link_layer_info predates Android's
+         * time_slicing_duty_cycle_percent field (at offset 69, zero-padded by kzalloc).
+         * Per link_layer_stats.h, non-time-slicing links (SCC/DBS) must report 100%. */
+        if (iface_stat->info.time_slicing_duty_cycle_percent == 0) {
+            iface_stat->info.time_slicing_duty_cycle_percent = 100;
+        }
+
         const size_t wire_radio_hdr = (size_t)radio_data_len1 + (size_t)radio_data_len2;
         u32 total_channels = 0;
         int parsed_radios = 0;
@@ -335,6 +350,12 @@ protected:
             radio_stat2=(wifi_radio_stat *) ((u8 *)radio_stat2+ sizeof(wifi_radio_stat) +
                         (sizeof(wifi_channel_stat) * copy_ch));
             parsed_radios++;
+        }
+        if (parsed_radios == 0) {
+            ALOGE("No complete radio_stat entries in link stats response");
+            free(iface_stat);
+            free(radio_stat);
+            return NL_SKIP;
         }
         num_radios = parsed_radios;
         iface_stat->iface = iface;

@@ -15,10 +15,10 @@ crDroid 16 / LineageOS 23.2 build.
 
 | Commit | Issue | What |
 |---|---|---|
-| `17e2349` | device_samsung_a30s **#8 bug 6**, **#14.4** | `wifi_logger.cpp`: the vendor debug/logger `start()` path logged `ALOGE` for every failed `requestResponse()`. On this driver `-EOPNOTSUPP` is permanent (the SCSC firmware does not implement the vendor debug command) while the caller keeps retrying, so it emitted one error line per retry on every boot — measured 49 lines on a normal boot, 287 in the capture attached to #14, whose report attributes ~3 min of `logd` CPU in 5.5 h to this class of spam. Demoted to `ALOGV`, which is compiled out unless `LOG_NDEBUG` is 0, so the per-retry formatting cost goes too. Control flow and the returned value are unchanged. |
+| `17e2349` | device_samsung_a30s **#8 bug 6**, **#14.4** | `wifi_logger.cpp`: the vendor debug/logger `start()` path logged `ALOGE` for every failed `requestResponse()`. On this driver `-EOPNOTSUPP` is permanent (the SCSC firmware does not implement the vendor debug command) while the caller keeps retrying, so it emitted one error line per retry on every boot — measured 49 lines on a normal boot, 287 in the capture attached to #14, whose report attributes ~3 min of `logd` CPU in 5.5 h to this class of spam. Demoted to `ALOGV` for `WIFI_ERROR_NOT_SUPPORTED` / `-EOPNOTSUPP` (compiled out unless `LOG_NDEBUG` is 0), while keeping `ALOGW` for unexpected transport errors. Control flow and the returned value are unchanged. |
+| `95b4339` + lane3 fixes | TDLS LLS crash & ABI/leak audit | `link_layer_stats.cpp`: fixed 28-byte `slsi_lls_peer_info` wire stride and bounds checks (avoiding OOB `num_rate` crash on TDLS multi-peer transfers), fixed pre-existing `LinkLayerStatsCommand` heap leaks in `wifi_set_link_stats()` / `wifi_clear_link_stats()`, initialized `time_slicing_duty_cycle_percent` to `100` (4.4 kernel zero-pads offset 69), and guarded `parsed_radios == 0` before invoking `on_link_stats_results`. |
 
-Nothing else in this repository differs from upstream `033d400`; the whole delta is
-`git diff 033d400..lineage-23.2`.
+The whole delta over upstream `033d400` is `git diff 033d400..HEAD`.
 
 ## Why this fork exists
 
